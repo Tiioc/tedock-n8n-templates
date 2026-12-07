@@ -1,0 +1,252 @@
+{
+  "name": "Podcast episode to transcript, AI summary and subtitles by email (Whisper)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## New podcast episode → transcript, AI summary and subtitles by email\n\nWatches any podcast RSS feed. When a new episode comes out, it transcribes the audio with Whisper (via the [Audio & Video Transcriber](https://apify.com/tedock/transcribe-audio) Actor), writes a short summary with key points and timestamps, and emails it to you with links to the full transcript subtitles (SRT and VTT).\n\nGood for: keeping up with shows you don't have time to hear, show notes for your own podcast, research and competitor monitoring, and turning episodes into blog posts.\n\n### Setup (about 5 minutes)\n1. **Apify:** create a free account at apify.com, copy your API token (Settings > API & Integrations) and add it as an *Apify API* credential in the **Transcribe episode** node. Install the Apify node first if needed (Settings > Community nodes > `@apify/n8n-nodes-apify`).\n2. **RSS feed:** paste your podcast's feed link into **New podcast episode** (the example is NPR's daily *Up First*). Most podcast apps show the feed link, or search the show name plus \"RSS\".\n3. **OpenAI:** add your API key to **Chat model**. You can swap in any other chat model node.\n4. **Gmail:** connect Gmail in **Email the summary** and change the \"To\" address.\n5. Turn the workflow on. It checks the feed every hour.\n\n### Cost\nThe Actor costs $0.006 per audio minute plus $0.005 per run. A 16-minute episode costs about $0.10, a 60-minute one about $0.37. **Max minutes per file** (90 here) and **Max cost per run** ($1) cap the spend. Failed links and files with no speech are free.\n\n### Good to know\n- Uses the fast Whisper \"base\" model: best on clear speech. No speaker names.\n- Works with direct audio links (what RSS feeds contain). It does not work with YouTube or Spotify pages.\n",
+        "height": 760,
+        "width": 600
+      },
+      "id": "b59d15a1-9e7f-4d9f-b0e0-342bdd365026",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -900,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### How it works\nNew episode → audio link becomes Actor input → transcript with timestamps → only good transcripts → AI summary → email.\nIf a file can't be transcribed, the row has `status: failed` and a plain `error`, the filter drops it, and it costs nothing.",
+        "height": 520,
+        "width": 1560,
+        "color": 7
+      },
+      "id": "b05bac48-757c-46b3-a062-ed09f0485148",
+      "name": "Sticky Note - Flow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        },
+        "feedUrl": "https://feeds.npr.org/510318/podcast.xml"
+      },
+      "id": "a5766e4d-82f0-4939-a7f4-63d2d7d5a723",
+      "name": "New podcast episode",
+      "type": "n8n-nodes-base.rssFeedReadTrigger",
+      "typeVersion": 1,
+      "position": [
+        -180,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apifyApi",
+        "resource": "Actors",
+        "operation": "Run actor and get dataset",
+        "actorId": "tedock~transcribe-audio",
+        "customBody": "={{ JSON.stringify({ urls: [$json.enclosure.url], language: 'auto', includeSubtitleFiles: true, maxMinutesPerFile: 90 }) }}",
+        "memory": 2048,
+        "maxTotalChargeUsd": 1
+      },
+      "id": "bdf448ec-1565-408b-880f-d62453bde328",
+      "name": "Transcribe episode",
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 1,
+      "position": [
+        60,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f44ddbbc-7186-4348-8913-2562f4a4a871",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "success",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d71b3597-4207-4bf0-9675-6323a7a78c93",
+      "name": "Only good transcripts",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a timestamped transcript for the AI and keep the episode details.\n// The Apify node returns one row per file; match each row to its episode by the audio link.\nconst episodes = $('New podcast episode').all().map(e => e.json);\n\nconst fmt = (sec) => {\n  const s = Math.floor(sec || 0);\n  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;\n  const mm = String(m).padStart(2, '0'), ss = String(r).padStart(2, '0');\n  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;\n};\n\nreturn $input.all().map(({ json: row }) => {\n  const ep = episodes.find(e => e.enclosure && e.enclosure.url === row.url) || {};\n  const lines = (row.segments || []).map(s => `[${fmt(s.start)}] ${s.text.trim()}`);\n  return {\n    json: {\n      title: ep.title || row.filename || 'New episode',\n      episodeLink: ep.link || row.url,\n      published: ep.isoDate || ep.pubDate || '',\n      minutes: Math.round(row.durationMinutes || 0),\n      language: row.language,\n      confidence: row.confidence,\n      srtUrl: row.srtUrl,\n      vttUrl: row.vttUrl,\n      // Long shows: keep the prompt a sensible size (about 25,000 words max).\n      timestampedTranscript: lines.join('\\n').slice(0, 150000)\n    }\n  };\n});"
+      },
+      "id": "492930f2-f7dc-44da-8c25-155195dbd549",
+      "name": "Build timestamped transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are writing a short email digest of a podcast episode for a busy reader.\n\nEpisode: {{ $json.title }}\nLength: {{ $json.minutes }} minutes\n\nWrite the email body in simple HTML (use <h3>, <p>, <ul>, <li> only). Include:\n1. <h3>In short</h3> 2-3 sentences on what the episode is about.\n2. <h3>Key points</h3> 4-7 bullet points. Start each with its timestamp in [mm:ss] taken from the transcript.\n3. <h3>Worth quoting</h3> 1-3 short exact quotes with timestamps.\n4. <h3>Mentioned</h3> people, books, companies or links mentioned, if any.\n\nUse only what is in the transcript. Do not add facts. If the transcript looks garbled, say so in one line.\n\nTranscript:\n{{ $json.timestampedTranscript }}"
+      },
+      "id": "f8371f0c-9f41-4a98-a82f-9019bde30edc",
+      "name": "Summarize episode",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        720,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-5-mini"
+        },
+        "options": {}
+      },
+      "id": "7e67c172-044a-480e-b2f1-2dd64af3cca2",
+      "name": "Chat model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "you@example.com",
+        "emailType": "html",
+        "subject": "=Podcast summary: {{ $('Build timestamped transcript').item.json.title }}",
+        "message": "={{ $json.text }}\n<hr>\n<p><a href=\"{{ $('Build timestamped transcript').item.json.episodeLink }}\">Episode page</a> · <a href=\"{{ $('Build timestamped transcript').item.json.srtUrl }}\">Transcript (SRT)</a> · <a href=\"{{ $('Build timestamped transcript').item.json.vttUrl }}\">Subtitles (VTT)</a></p>\n<p style=\"color:#888;font-size:12px\">{{ $('Build timestamped transcript').item.json.minutes }} min · language: {{ $('Build timestamped transcript').item.json.language }} · transcript confidence: {{ $('Build timestamped transcript').item.json.confidence }}</p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "5b8be175-92d9-4078-b768-c1e04a4c37ff",
+      "name": "Email the summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1080,
+        -80
+      ],
+      "webhookId": "7d107196-c2c3-4438-a829-8a670509e5c4"
+    }
+  ],
+  "connections": {
+    "New podcast episode": {
+      "main": [
+        [
+          {
+            "node": "Transcribe episode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe episode": {
+      "main": [
+        [
+          {
+            "node": "Only good transcripts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only good transcripts": {
+      "main": [
+        [
+          {
+            "node": "Build timestamped transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build timestamped transcript": {
+      "main": [
+        [
+          {
+            "node": "Summarize episode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize episode": {
+      "main": [
+        [
+          {
+            "node": "Email the summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Summarize episode",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -1,0 +1,514 @@
+{
+  "name": "Chat with your PDFs, Word files and slide decks (page citations, Supabase)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Chat with your PDFs, Word files and slide decks (with page citations)\n\nPaste links to PDF, DOCX or PPTX files into a form. Each file is turned into clean Markdown chunks that keep headings, lists and tables, then stored in Supabase with the file name and page numbers. Ask questions in the chat and get answers that say which file and page they came from.\n\n**Why the chunks are better:** the [PDF, Word & PowerPoint to Markdown](https://apify.com/tedock/doc-to-markdown) Actor splits by section (never mixing two headings), keeps tables whole and adds `pageStart` / `pageEnd` to every chunk. So the bot can cite \"report.pdf, page 4\" instead of guessing.\n\n### Setup (about 10 minutes)\n1. **Apify:** create a free account at apify.com, copy your API token (Settings > API & Integrations) and add it as an *Apify API* credential in the **Convert to Markdown chunks** node. Install the Apify node first if you don't have it (Settings > Community nodes > `@apify/n8n-nodes-apify`).\n2. **OpenAI:** add your API key to the two embeddings nodes and the chat model node.\n3. **Supabase:** run the SQL in the yellow note in the Supabase SQL editor, then add your Supabase URL and service role key to both Supabase nodes.\n4. Open the form (click **Paste document links**, then *Test step* or use the production URL), paste one link per line, submit.\n5. Open the chat (**When chat message received**) and ask a question.\n\n### Cost\nThe Actor costs $0.002 per page and never more than $0.02 per file, with no start fee. Failed or scanned files are free. The **Max cost per run** setting in the Apify node caps each run at $1. OpenAI embeddings for a 20-page file cost a fraction of a cent.\n\n### Good to know\n- Links must open the file itself and be publicly reachable (a direct PDF link, a public S3 or Dropbox `?dl=1` link).\n- Scanned PDFs (pictures of text) are not supported yet and are skipped for free.\n- Very complex tables can come out misaligned, so check tables that matter.\n",
+        "height": 900,
+        "width": 620
+      },
+      "id": "66904388-96cf-4fca-b212-6b7f2e357c39",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -980,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Supabase table (run once)\nThis is the standard n8n / LangChain table. 1536 matches OpenAI `text-embedding-3-small`.\n\n```sql\ncreate extension if not exists vector;\ncreate table documents (\n  id bigserial primary key,\n  content text,\n  metadata jsonb,\n  embedding vector(1536)\n);\ncreate function match_documents (\n  query_embedding vector(1536),\n  match_count int default null,\n  filter jsonb default '{}'\n) returns table (id bigint, content text, metadata jsonb, similarity float)\nlanguage plpgsql as $$\nbegin\n  return query\n  select d.id, d.content, d.metadata,\n         1 - (d.embedding <=> query_embedding) as similarity\n  from documents d\n  where d.metadata @> filter\n  order by d.embedding <=> query_embedding\n  limit match_count;\nend; $$;\n```",
+        "height": 700,
+        "width": 620,
+        "color": 6
+      },
+      "id": "c6494619-e6ee-4955-bf24-dc0668f0a58e",
+      "name": "Sticky Note - SQL",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -980,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 1. Add documents\nForm → links become Actor input → one row per chunk → only good chunks → embeddings → Supabase.\nFiles that fail come back with `status: failed` and a plain `error`, and are dropped by the filter (and not charged).",
+        "height": 720,
+        "width": 1640,
+        "color": 7
+      },
+      "id": "07f158cf-57b4-4bcc-bb5f-2dbf423d982c",
+      "name": "Sticky Note - Ingest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 2. Ask questions\nThe agent searches the Supabase table and answers only from what it finds, citing file name and page.",
+        "height": 680,
+        "width": 1640,
+        "color": 7
+      },
+      "id": "67da4cc6-86a4-49e2-a229-4e91ec67ca44",
+      "name": "Sticky Note - Chat",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Add documents to your knowledge base",
+        "formDescription": "Paste direct links to PDF, DOCX or PPTX files, one per line. They are converted to Markdown and stored for the chat bot.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Document links",
+              "fieldType": "textarea",
+              "placeholder": "https://arxiv.org/pdf/1512.03385",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3380bf8e-2b30-4d43-b7df-1b8e571cd1e8",
+      "name": "Paste document links",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -240,
+        -180
+      ],
+      "webhookId": "319253d7-7739-4494-9b81-5f0247af9842"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the pasted text into the Actor input.\n// Accepts one link per line (commas and spaces also work).\nconst raw = $json['Document links'] || '';\nconst urls = [...new Set(\n  raw.split(/[\\s,]+/).map(s => s.trim()).filter(s => /^https?:\\/\\//i.test(s))\n)];\n\nif (urls.length === 0) {\n  throw new Error('No links found. Paste full links that start with http:// or https://');\n}\n\nreturn [{\n  json: {\n    linkCount: urls.length,\n    actorInput: {\n      urls: urls.map(url => ({ url })),\n      outputMode: 'chunks',   // one dataset row per chunk\n      chunkTokens: 400,       // about 1,600 characters per chunk\n      chunkOverlapTokens: 40, // small overlap so context is not lost at the edges\n      includeSpeakerNotes: true\n    }\n  }\n}];"
+      },
+      "id": "b1ac589e-ab03-4b34-bccd-dfb8b457d00a",
+      "name": "Build Actor input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -20,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apifyApi",
+        "resource": "Actors",
+        "operation": "Run actor and get dataset",
+        "actorId": "tedock~doc-to-markdown",
+        "customBody": "={{ JSON.stringify($json.actorInput) }}",
+        "memory": 1024,
+        "maxTotalChargeUsd": 1
+      },
+      "id": "9a9cd798-56ae-427d-87b0-4ecccf260356",
+      "name": "Convert to Markdown chunks",
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 1,
+      "position": [
+        200,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "892c0be1-df9a-4f58-8276-6caadbce3ab4",
+              "leftValue": "={{ $json.text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "175ba8d7-2909-4246-bf7b-d16f59ea1fea",
+      "name": "Keep converted chunks",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        420,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "tableName": {
+          "__rl": true,
+          "value": "documents",
+          "mode": "list",
+          "cachedResultName": "documents"
+        },
+        "options": {
+          "queryName": "match_documents"
+        }
+      },
+      "id": "48d849c4-5433-477f-888d-1b85e4d800c4",
+      "name": "Store in Supabase",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreSupabase",
+      "typeVersion": 1.3,
+      "position": [
+        680,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "options": {}
+      },
+      "id": "f1856366-f824-4ed0-b94d-cd7baee48202",
+      "name": "Embeddings for storing",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        600,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.text }}",
+        "textSplittingMode": "custom",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "source",
+                "value": "={{ $json.url }}"
+              },
+              {
+                "name": "filename",
+                "value": "={{ $json.filename }}"
+              },
+              {
+                "name": "section",
+                "value": "={{ ($json.headings || []).join(' > ') }}"
+              },
+              {
+                "name": "pageStart",
+                "value": "={{ $json.pageStart }}"
+              },
+              {
+                "name": "pageEnd",
+                "value": "={{ $json.pageEnd }}"
+              },
+              {
+                "name": "chunkIndex",
+                "value": "={{ $json.chunkIndex }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "5109e962-f71d-4457-ad87-76b763c467fd",
+      "name": "Chunk text and metadata",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 4000,
+        "chunkOverlap": 0,
+        "options": {}
+      },
+      "id": "9dafe80b-b194-4090-be8a-3997be06e57d",
+      "name": "Keep chunks whole",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "content": "The Actor already made good chunks (about 1,600 characters). This splitter is set to 4,000 so it leaves them whole.",
+        "height": 170,
+        "width": 240,
+        "color": 5
+      },
+      "id": "8de6911e-09b1-43b4-8798-c94b646ea5cd",
+      "name": "Sticky Note - splitter",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "8473318d-f395-40f7-a6ff-145858cc3d06",
+      "name": "When chat message received",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -240,
+        560
+      ],
+      "webhookId": "39a21b32-1669-4857-8c58-b2bae3ded92b"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "You answer questions using only the user's documents.\nAlways call the document search tool before answering.\nAfter each fact, cite the source as (filename, page X) using the metadata fields filename and pageStart.\nIf the documents do not contain the answer, say so plainly. Do not guess."
+        }
+      },
+      "id": "c34a3c3e-8275-41d6-a990-5892e4c93da1",
+      "name": "Answer from your documents",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        60,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-5-mini"
+        },
+        "options": {}
+      },
+      "id": "92cc5b71-d159-4813-b0c8-842b051c1386",
+      "name": "Chat model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        -60,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 8
+      },
+      "id": "6e3c57b7-e686-435b-9be6-711bb8e2e7b9",
+      "name": "Chat memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Search the user's uploaded PDF, Word and PowerPoint documents. Returns matching text chunks with filename, section and page numbers.",
+        "tableName": {
+          "__rl": true,
+          "value": "documents",
+          "mode": "list",
+          "cachedResultName": "documents"
+        },
+        "topK": 6,
+        "includeDocumentMetadata": true,
+        "options": {
+          "queryName": "match_documents"
+        }
+      },
+      "id": "b90a7eb4-66a3-4758-a1db-12532587075b",
+      "name": "Search documents",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreSupabase",
+      "typeVersion": 1.3,
+      "position": [
+        320,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "options": {}
+      },
+      "id": "258ab2e8-b9f1-45db-9c85-2ed8660ff400",
+      "name": "Embeddings for search",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        960
+      ]
+    }
+  ],
+  "connections": {
+    "Paste document links": {
+      "main": [
+        [
+          {
+            "node": "Build Actor input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Actor input": {
+      "main": [
+        [
+          {
+            "node": "Convert to Markdown chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to Markdown chunks": {
+      "main": [
+        [
+          {
+            "node": "Keep converted chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep converted chunks": {
+      "main": [
+        [
+          {
+            "node": "Store in Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for storing": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Store in Supabase",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk text and metadata": {
+      "ai_document": [
+        [
+          {
+            "node": "Store in Supabase",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep chunks whole": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Chunk text and metadata",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Answer from your documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Answer from your documents",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Answer from your documents",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search documents": {
+      "ai_tool": [
+        [
+          {
+            "node": "Answer from your documents",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for search": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Search documents",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
